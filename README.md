@@ -8,6 +8,18 @@ With `--mechanism` it also tells you **how** each target acts on your proteins (
 inhibits, by phosphorylation, ubiquitination, transcription, ...), directly or through one
 intermediate protein.
 
+With `--structures`, `--e3` and `--ternary` it carries that through to chemistry: which PDB
+structures and ligands exist for each target, which E3 ligase could be recruited, how buried
+each ligand is, where a linker could leave it, and whether the two proteins can be brought
+together without clashing - written out as PDB files you can open in PyMOL.
+
+![pipeline](docs/pipeline.png)
+
+Each stage narrows the list: hundreds of interaction partners become a few ranked targets,
+then the ones with a real chemical starting point, then the ones where the geometry allows a
+ternary complex. The geometry step is **triage, not prediction** - see
+[how much to trust it](#how-much-to-trust-the-ternary-scan).
+
 Data comes from public databases:
 
 | Source | What it contains | Key needed |

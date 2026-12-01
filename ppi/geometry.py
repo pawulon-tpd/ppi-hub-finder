@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import requests
-from Bio.PDB import MMCIFParser, PDBIO, Select
+from Bio.PDB import MMCIFParser, PDBIO, PDBParser, Select
 from Bio.PDB.kdtrees import KDTree
 from Bio.PDB.SASA import ShrakeRupley
 
@@ -50,12 +50,28 @@ def structure_path(pdb_id, refresh=False):
     return path
 
 
-def load(pdb_id, refresh=False):
-    """First model of a PDB entry, hydrogens and waters left as they are."""
+def load(source, refresh=False):
+    """First model of a structure, from a PDB/mmCIF file on disk or a 4-character PDB id.
+
+    Hydrogens and waters are left as they are. A path is used as given, so your own
+    models (docked, predicted, edited) work exactly like a deposited entry.
+    """
+    path = Path(source)
+    if path.exists() and path.is_file():
+        name, local = path.stem.upper(), True
+    else:
+        if not (isinstance(source, str) and len(source.strip()) == 4):
+            raise ValueError(f"{source!r} is neither an existing file nor a 4-character "
+                             "PDB id")
+        name, path, local = source.upper(), structure_path(source, refresh), False
+    parser = (PDBParser(QUIET=True) if path.suffix.lower() in (".pdb", ".ent")
+              else MMCIFParser(QUIET=True))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        s = MMCIFParser(QUIET=True).get_structure(pdb_id.upper(), str(structure_path(pdb_id, refresh)))
-    return next(s.get_models())
+        structure = parser.get_structure(name, str(path))
+    model = next(structure.get_models())
+    model.id_label = name                      # noqa: B010  (used for output file names)
+    return model
 
 
 def _heavy(atoms):
@@ -537,6 +553,35 @@ class _NoWater(Select):
 
 # ---------- one call per pair ----------
 
+def choose_structure(pdb_ids, ligand_id=None, chains=None, refresh=False):
+    """Of several ligand-bound structures of one protein, the one with the best exit vector.
+
+    Each candidate is loaded and its ligand's burial measured; the least buried ligand
+    wins, because a fully enclosed ligand has nowhere for a linker to leave. Returns
+    (model, ligand, chains, sasa, chosen_pdb_id, [notes on every candidate]).
+    """
+    ids = [pdb_ids] if isinstance(pdb_ids, (str, Path)) else [p for p in pdb_ids if p]
+    best, notes = None, []
+    for pdb in ids:
+        try:
+            model = load(pdb, refresh)
+            lig = pick_ligand(model, ligand_id)
+            keep = set(chains) if chains else chains_near_ligand(model, lig)
+            sasa = ligand_sasa(model, lig, keep_chains=keep)
+        except Exception as exc:                                   # noqa: BLE001
+            notes.append(f"{str(pdb).upper()}: skipped ({exc})")
+            continue
+        buried = sasa["buried_fraction"] if sasa["buried_fraction"] is not None else 1.0
+        label = getattr(model, "id_label", str(pdb).upper())
+        notes.append(f"{label}/{lig['resname']} {buried:.0%} buried")
+        if best is None or buried < best[0]:
+            best = (buried, model, lig, keep, sasa, label)
+    if best is None:
+        raise ValueError(f"no usable ligand-bound structure among {', '.join(ids) or '(none)'}")
+    _, model, lig, keep, sasa, chosen = best
+    return model, lig, keep, sasa, chosen, notes
+
+
 def analyse_pair(pdb_a, pdb_b, ligand_a=None, ligand_b=None, n_vectors=3,
                  linkers=LINKERS, n_rot=36, out_dir=None, tag="",
                  chains_a=None, chains_b=None, tilts=(0, 20, 40), n_azimuth=6,
@@ -545,21 +590,18 @@ def analyse_pair(pdb_a, pdb_b, ligand_a=None, ligand_b=None, n_vectors=3,
 
     Returns (summary dict, vectors DataFrame, poses DataFrame).
     """
-    ma, mb = load(pdb_a), load(pdb_b)
-    la, lb = pick_ligand(ma, ligand_a), pick_ligand(mb, ligand_b)
-    ka = set(chains_a) if chains_a else chains_near_ligand(ma, la)
-    kb = set(chains_b) if chains_b else chains_near_ligand(mb, lb)
-    sa = ligand_sasa(ma, la, keep_chains=ka)
-    sb = ligand_sasa(mb, lb, keep_chains=kb)
+    ma, la, ka, sa, name_a, tried_a = choose_structure(pdb_a, ligand_a, chains_a)
+    mb, lb, kb, sb, name_b, tried_b = choose_structure(pdb_b, ligand_b, chains_b)
+    pdb_a, pdb_b = name_a, name_b
     va = exit_vectors(ma, la, sa, top=n_vectors, keep_chains=ka)
     vb = exit_vectors(mb, lb, sb, top=n_vectors, keep_chains=kb)
     if not va or not vb:
         raise ValueError("ligand has no atoms to attach a linker to")
     warn = []
     if va[0].get("buried"):
-        warn.append(f"{pdb_a.upper()}/{la['resname']} is {sa['buried_fraction']:.0%} buried")
+        warn.append(f"{pdb_a}/{la['resname']} is {sa['buried_fraction']:.0%} buried")
     if vb[0].get("buried"):
-        warn.append(f"{pdb_b.upper()}/{lb['resname']} is {sb['buried_fraction']:.0%} buried")
+        warn.append(f"{pdb_b}/{lb['resname']} is {sb['buried_fraction']:.0%} buried")
 
     _, ca = _model_coords(ma, ka)
     _, cb = _model_coords(mb, kb)
@@ -584,8 +626,8 @@ def analyse_pair(pdb_a, pdb_b, ligand_a=None, ligand_b=None, n_vectors=3,
             "clashes", "contacts", "openness_a", "openness_b"]
     pdf = pd.DataFrame([{k: p[k] for k in cols} for p in poses])
     summary = {
-        "pdb_a": pdb_a.upper(), "ligand_a": la["resname"],
-        "chains_a": ",".join(sorted(ka)), "pdb_b": pdb_b.upper(), "ligand_b": lb["resname"],
+        "pdb_a": pdb_a, "ligand_a": la["resname"],
+        "chains_a": ",".join(sorted(ka)), "pdb_b": pdb_b, "ligand_b": lb["resname"],
         "chains_b": ",".join(sorted(kb)),
         "buried_fraction_a": sa["buried_fraction"], "buried_fraction_b": sb["buried_fraction"],
         "sasa_complex_a": sa["sasa_complex"], "sasa_complex_b": sb["sasa_complex"],
@@ -599,9 +641,11 @@ def analyse_pair(pdb_a, pdb_b, ligand_a=None, ligand_b=None, n_vectors=3,
         "linkers_with_clash_free": ", ".join(
             f"{L:g}" for L in sorted({p["linker_A"] for p in poses if p["clashes"] == 0})),
         "pose_files": ", ".join(files),
+        "structures_tried_a": "; ".join(tried_a),
+        "structures_tried_b": "; ".join(tried_b),
         "warning": ("; ".join(warn) + " - no solvent-exposed exit vector in this structure")
                    if warn else "",
     }
-    vecs = pd.concat([exit_vector_table(va, pdb_a.upper(), la["resname"]),
-                      exit_vector_table(vb, pdb_b.upper(), lb["resname"])], ignore_index=True)
+    vecs = pd.concat([exit_vector_table(va, pdb_a, la["resname"]),
+                      exit_vector_table(vb, pdb_b, lb["resname"])], ignore_index=True)
     return summary, vecs, pdf

@@ -86,6 +86,10 @@ def parse():
                    help="--structures: for each pair with a ligand on both sides, measure "
                         "ligand burial and exit vectors and scan clash-free ternary poses "
                         "(geometric triage for PROTACs - read the README caveats)")
+    p.add_argument("--structures-per-protein", type=int, default=3, metavar="N",
+                   help="--ternary: how many ligand-bound structures to try per protein; "
+                        "the one whose ligand is least buried (best exit vector) is used "
+                        "[3]")
     p.add_argument("--ternary-vectors", type=int, default=3,
                    help="--ternary: exit vectors per ligand to try [3]")
     p.add_argument("--ternary-poses", type=int, default=5,
@@ -123,6 +127,13 @@ def fetch(args, use_string, use_biogrid, key, string_ids, genes, include_interac
     return edges
 
 
+def _candidates(row, column, fallback):
+    """PDB ids to try for one side of a pair, best-resolution first."""
+    raw = getattr(row, column, "") or ""
+    ids = [x.strip() for x in raw.split(",") if x.strip()]
+    return ids or [fallback]
+
+
 def run_ternary(args, pair_df, out, label="", prefix=""):
     """Ligand burial, exit vectors and clash-free pose scan for each druggable pair."""
     from ppi import geometry
@@ -139,9 +150,11 @@ def run_ternary(args, pair_df, out, label="", prefix=""):
     rows, vecs, poses = [], [], []
     for r in usable.itertuples():
         tag = f"{prefix + '_' if prefix else ''}{r.protein_a}_{r.protein_b}"
+        cand_a = _candidates(r, "candidates_a", r.ligand_pdb_a)
+        cand_b = _candidates(r, "candidates_b", r.ligand_pdb_b)
         try:
             summary, v, p = geometry.analyse_pair(
-                r.ligand_pdb_a, r.ligand_pdb_b, n_vectors=args.ternary_vectors,
+                cand_a, cand_b, n_vectors=args.ternary_vectors,
                 out_dir=out / "poses", tag=tag, max_poses=args.ternary_poses,
                 workers=args.workers)
         except Exception as exc:                                       # noqa: BLE001
@@ -153,8 +166,8 @@ def run_ternary(args, pair_df, out, label="", prefix=""):
         vecs.append(v)
         p.insert(0, "pair", tag)
         poses.append(p.head(200))
-        print(f"  {tag}: {r.ligand_pdb_a}/{summary['ligand_a']} buried "
-              f"{summary['buried_fraction_a']:.0%}, {r.ligand_pdb_b}/{summary['ligand_b']} "
+        print(f"  {tag}: {summary['pdb_a']}/{summary['ligand_a']} buried "
+              f"{summary['buried_fraction_a']:.0%}, {summary['pdb_b']}/{summary['ligand_b']} "
               f"buried {summary['buried_fraction_b']:.0%} -> "
               f"{summary['clash_free_pct']}% of {summary['n_poses']} poses clash-free, "
               f"{summary['distinct_arrangements']} distinct arrangements")
@@ -294,7 +307,8 @@ def main():
             structures.ligand_table(meta, {a: g for g, a in accs.items()}).to_csv(
                 out / "ligands.csv", index=False)
             pdf = structures.pair_table([(p["protein_a"], p["protein_b"]) for p in pairs],
-                                        accs, per_gene, meta)
+                                        accs, per_gene, meta,
+                                        per_protein=args.structures_per_protein)
             pdf.to_csv(out / "pair_structures.csv", index=False)
             saved += ["structures.csv", "ligands.csv", "pair_structures.csv"]
             print("\nStructures available:")
@@ -310,7 +324,8 @@ def main():
                 targets = [t for t in ranking.protein.head(args.e3_targets).tolist()]
                 combos = [(t, e) for t in targets for e in e3_genes if t != e]
                 e3_df = structures.e3_table(
-                    structures.pair_table(combos, accs, per_gene, meta), ranking)
+                    structures.pair_table(combos, accs, per_gene, meta,
+                                          per_protein=args.structures_per_protein), ranking)
                 e3_df.to_csv(out / "e3_pairs.csv", index=False)
                 saved.append("e3_pairs.csv")
                 print(f"\nPROTAC tractability: {len(targets)} top targets x "
@@ -327,7 +342,8 @@ def main():
                     usable = e3_df[e3_df.both_have_ligand].head(args.e3_pairs)
                     renamed = usable.rename(columns={
                         "target": "protein_a", "e3": "protein_b",
-                        "target_ligand_pdb": "ligand_pdb_a", "e3_ligand_pdb": "ligand_pdb_b"})
+                        "target_ligand_pdb": "ligand_pdb_a", "e3_ligand_pdb": "ligand_pdb_b",
+                        "target_candidates": "candidates_a", "e3_candidates": "candidates_b"})
                     saved += run_ternary(args, renamed, out, label="target-E3", prefix="e3")
         else:
             print("  no structures found for these proteins")

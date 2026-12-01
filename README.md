@@ -131,7 +131,7 @@ so compare runs with and without the flag.
 | `--hop-weight` | Value of a 2-hop link relative to a direct one | 0.5 |
 | `--max-shell` | Depth 2: how many direct partners are explored further | 300 |
 | `--cover N` | Find the best combination of N different targets | 3 |
-| `--pairs N` | Also print the N best target **pairs**, each protein used at most once (always on; saved to `top_pairs.csv`) | 3 |
+| `--pairs N` | Also print the N best target **pairs**, each protein used at most once (always on; saved to `top_pairs.csv`). Raise it to send more pairs to `--ternary` | 3 |
 | `--exact` | Test every combination (among `--candidates` best singles) instead of greedy | off |
 | `--candidates` | `--exact`: how many top single targets to combine | 60 |
 
@@ -156,6 +156,7 @@ so compare runs with and without the flag.
 | `--e3-targets` | How many top targets to test against the E3s | 5 |
 | `--e3-pairs` | With `--ternary`: how many target-E3 combinations get the full geometry scan | 6 |
 | `--ternary` | For each pair with a ligand on both sides: ligand burial, exit vectors, clash-free pose scan | off |
+| `--structures-per-protein` | How many ligand-bound structures to try per protein; the one whose ligand is **least buried** is used | 3 |
 | `--ternary-vectors` | Exit vectors per ligand to try | 3 |
 | `--ternary-poses` | Distinct arrangements written as PDB files per pair | 5 |
 | `--workers` | Processes for the pose scan; `0` = every core, `1` = no parallelism | 0 |
@@ -323,6 +324,37 @@ Rows are ordered by whether both sides have a ligand, then the target's rank in 
 network, then how well-precedented the E3 is. **Being listed is not a prediction** — it
 means a chemical starting point exists on both sides, which is where the ternary caveats
 below start to apply.
+
+### One pair on its own: `ternary.py`
+
+The ternary triage also runs standalone, with no interaction network and no gene list -
+useful when you already know which two structures you care about, or want to test your
+own model:
+
+```bash
+python ternary.py 3MXF 4W9H                      # two PDB entries
+python ternary.py my_target.pdb 4W9H --ligand-a LIG   # your own structure on one side
+python ternary.py 8VSO,8JNB 9GIO                 # offer alternates, the best one is used
+python ternary.py docked.cif e3.pdb --chains-a A B --linkers 6 10 14
+```
+
+Either side can be a PDB id, a local `.pdb`/`.cif` file, or a comma-separated list of
+candidates. Files are read as given, so docked, predicted or hand-edited models work
+exactly like a deposited entry. `python ternary.py -h` lists the scan parameters
+(`--vectors`, `--linkers`, `--tilts`, `--rot`, `--poses`, `--workers`).
+
+**Picking the structure matters more than picking the best resolution.** BRAF's 8VSO is
+a 1.5 A structure whose ligand is 99.6% enclosed - no linker could ever leave it - while
+8JNB at 62% burial has a clear exit vector. So each protein offers its best few
+ligand-bound structures (`--structures-per-protein`, default 3) and the one with the
+least buried ligand is used. The summary records what was tried:
+
+```
+Structures tried
+  A: 8VSO/WQN 100% buried; 8JNB/USX 62% buried
+  B: 9GIO/3JF 86% buried
+Using 8JNB chain(s) B ligand USX  +  9GIO chain(s) C ligand 3JF
+```
 
 ### How much to trust the ternary scan
 

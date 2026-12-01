@@ -108,6 +108,17 @@ colours come from a CVD-validated palette (#2a78d6 / #eb6834 / #1baf7a); everyth
 directly labelled, so nothing relies on colour alone. Keep the benchmark figure honest if
 the scoring ever improves - regenerate it from the real numbers, do not edit the PNG.
 
+## Standalone ternary + multi-structure choice (2026-12-01)
+- `ternary.py` runs the triage for ONE pair with no network: PDB ids, local .pdb/.cif
+  files, or `id1,id2` alternates on either side. `geometry.load` now takes a path or a
+  4-character id and tags the model with `id_label` (used for output names).
+- `structures.candidate_entries` returns the top N ligand-bound entries per protein;
+  `geometry.choose_structure` loads each, measures burial and keeps the LEAST buried,
+  because resolution does not imply a usable exit vector (8VSO 1.5 A is 99.6% enclosed,
+  8JNB at 62% is not). CLI flag `--structures-per-protein` (default 3). Visible effect:
+  KRAS/CREBBP switched to 12XE/5J0D, RAF1/DDB1 to 9BBI.
+- More pairs into ternary is just `--pairs N` (it was always wired; default 3).
+
 ## Open questions
 - Real-world target lists not tested yet (only the 14-gene example).
 - `--e3` done (2026-11-09): `structures.E3_LIGASES` holds 11 substrate receptors with

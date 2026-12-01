@@ -274,3 +274,80 @@ def test_e3_table_without_ranking_still_works():
     out = S.e3_table(pair_df)
     assert len(out) == 1 and out.iloc[0].e3 == "VHL" and out.iloc[0].maturity == "clinical"
     assert S.e3_table(pair_df.iloc[0:0]).empty          # no pairs: empty, no crash
+
+
+def test_candidate_entries_lists_alternates():
+    def entry(pid, res, lig_kind="drug-like"):
+        return {"pdb_id": pid, "resolution": res, "title": "", "method": "X-RAY",
+                "proteins": [{"accessions": ["P1"], "chains": ["A"], "description": ""}],
+                "ligands": [{"id": "L" + pid, "name": "", "mw": 400.0, "chains": ["A"],
+                             "kind": lig_kind}]}
+    entries = [entry("3LOW", 3.0), entry("1HI", 1.1), entry("2MID", 2.0),
+               entry("4APO", 0.9, "additive")]
+    got = S.candidate_entries(entries, "P1", n=3)
+    assert [e["pdb_id"] for e in got] == ["1HI", "2MID", "3LOW"]   # by resolution, apo excluded
+    assert [e["pdb_id"] for e in S.candidate_entries(entries, "P1", n=1)] == ["1HI"]
+    assert S.candidate_entries(entries, "P1", n=0)                 # never returns nothing
+
+
+def test_pair_table_carries_candidates():
+    import pandas as pd
+    def entry(pid, res):
+        return {"pdb_id": pid, "resolution": res, "title": "", "method": "X-RAY",
+                "proteins": [{"accessions": ["PA"], "chains": ["A"], "description": ""}],
+                "ligands": [{"id": "LIG", "name": "", "mw": 400.0, "chains": ["A"],
+                             "kind": "drug-like"}]}
+    meta = {"1AAA": entry("1AAA", 1.0), "2BBB": entry("2BBB", 2.0)}
+    per = {"A": ["1AAA", "2BBB"], "B": []}
+    row = S.pair_table([("A", "B")], {"A": "PA"}, per, meta, per_protein=2).iloc[0]
+    assert row.candidates_a == "1AAA, 2BBB" and row.ligand_pdb_a == "1AAA"
+    assert row.candidates_b == "" and not row.both_have_ligand
+
+
+# ---------- standalone ternary script ----------
+
+def test_ternary_cli_parsing_and_sources():
+    import ternary
+    args = ternary.parse(["8VSO,8JNB", "my.pdb", "--vectors", "2", "--linkers", "6", "10"])
+    assert ternary._sources(args.structure_a) == ["8VSO", "8JNB"]   # alternates split
+    assert ternary._sources(args.structure_b) == ["my.pdb"]
+    assert args.vectors == 2 and args.linkers == [6.0, 10.0]
+    assert ternary.parse(["A", "B"]).workers == 0                   # all cores by default
+    assert ternary.parse(["A", "B"]).linkers is None                # falls back to LINKERS
+
+
+def test_load_rejects_nonsense_source(tmp_path):
+    with pytest.raises(ValueError, match="neither an existing file"):
+        G.load("not-a-pdb-id-or-path")
+    f = tmp_path / "empty.pdb"
+    f.write_text("")
+    with pytest.raises(Exception):                                  # parses but has no model
+        G.load(str(f))
+
+
+def test_choose_structure_prefers_the_least_buried(monkeypatch):
+    """Given two structures of one protein, the one with a usable exit vector wins."""
+    made = {}
+
+    def fake_load(src, refresh=False):
+        model, lig = made[str(src)]
+        model.id_label = str(src).upper()
+        return model
+
+    lig_xyz = [(0.0, 0, 0), (1.3, 0, 0), (2.6, 0, 0), (0.6, 1.1, 0),
+               (1.9, 1.1, 0), (1.3, 0, 1.2)]          # 6 atoms: pick_ligand's minimum
+    shell = [(x, y, z) for x in (-4.0, 6.0) for y in (-4, 0, 4) for z in (-4, 0, 4)]
+    shell += [(1.3, y, z) for y in (-4.5, 4.5) for z in (-4.5, 0, 4.5)]
+    made["BURIED"] = _model(lig_xyz, shell)
+    made["OPEN"] = _model(lig_xyz, [(-4.5, y, z) for y in (-2, 0, 2) for z in (-2, 0, 2)])
+    monkeypatch.setattr(G, "load", fake_load)
+    monkeypatch.setattr(G, "chains_near_ligand", lambda m, l, **k: {"A"})
+
+    _, _, _, sasa, chosen, notes = G.choose_structure(["BURIED", "OPEN"])
+    assert chosen == "OPEN" and len(notes) == 2
+    assert sasa["buried_fraction"] < 0.9
+
+    _, _, _, _, chosen2, notes2 = G.choose_structure(["MISSING", "OPEN"])
+    assert chosen2 == "OPEN" and "skipped" in notes2[0]             # bad entry is skipped
+    with pytest.raises(ValueError, match="no usable ligand-bound structure"):
+        G.choose_structure(["MISSING"])

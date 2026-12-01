@@ -142,6 +142,8 @@ def e3_table(pair_df, ranking=None):
                      "maturity": info.get("maturity", ""),
                      "target_ligand_pdb": r.ligand_pdb_a, "target_ligands": r.ligands_a,
                      "e3_ligand_pdb": r.ligand_pdb_b, "e3_ligands": r.ligands_b,
+                     "target_candidates": getattr(r, "candidates_a", ""),
+                     "e3_candidates": getattr(r, "candidates_b", ""),
                      "both_have_ligand": r.both_have_ligand,
                      "n_cocomplex": r.n_cocomplex,
                      "e3_chemotype": info.get("chemotype", ""),
@@ -320,6 +322,18 @@ def ligands_of(entry, acc=None):
     return [l for l in out if not mine or not l["chains"] or (set(l["chains"]) & mine)]
 
 
+def candidate_entries(entries, acc=None, n=3):
+    """The n best ligand-bound entries for a protein, highest resolution first.
+
+    The sharpest structure is not always the useful one: BRAF's 8VSO is 1.5 A but its
+    ligand is 99.6% enclosed, so no linker could leave it. Offering alternates lets the
+    geometry step pick a structure that actually has an exit vector.
+    """
+    pool = [e for e in entries if ligands_of(e, acc)]
+    pool.sort(key=lambda e: (e["resolution"] is None, e["resolution"] or 9e9, e["pdb_id"]))
+    return pool[:max(1, n)]
+
+
 def _best(entries, want_ligand, acc=None):
     """Highest-resolution entry, optionally restricted to ones with a real ligand."""
     pool = [e for e in entries if not want_ligand or ligands_of(e, acc)]
@@ -387,8 +401,12 @@ def cocomplexes(acc_a, acc_b, per_gene_ids, meta, gene_a, gene_b):
     return sorted(out, key=lambda e: (e["resolution"] is None, e["resolution"] or 9e9))
 
 
-def pair_table(pairs, accs, per_gene_ids, meta):
-    """One row per (target pair): structures each side, and any structure holding both."""
+def pair_table(pairs, accs, per_gene_ids, meta, per_protein=1):
+    """One row per (target pair): structures each side, and any structure holding both.
+
+    `per_protein` > 1 also lists alternate ligand-bound structures, so the geometry step
+    can fall back when the best-resolution one has an unusable (fully buried) ligand.
+    """
     rows = []
     for a, b in pairs:
         ea = [meta[i] for i in per_gene_ids.get(a, []) if i in meta]
@@ -397,7 +415,11 @@ def pair_table(pairs, accs, per_gene_ids, meta):
               if a in accs and b in accs else [])
         acc_a, acc_b = accs.get(a), accs.get(b)
         la, lb = _best(ea, True, acc_a), _best(eb, True, acc_b)
+        ca = candidate_entries(ea, acc_a, per_protein)
+        cb = candidate_entries(eb, acc_b, per_protein)
         rows.append({
+            "candidates_a": ", ".join(e["pdb_id"] for e in ca),
+            "candidates_b": ", ".join(e["pdb_id"] for e in cb),
             "protein_a": a, "protein_b": b,
             "ligand_pdb_a": la["pdb_id"] if la else "", "ligand_pdb_b": lb["pdb_id"] if lb else "",
             "resolution_a": la["resolution"] if la else None,
